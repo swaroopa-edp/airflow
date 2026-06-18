@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: EC2 instance with SSM Session Manager access. No SSH, no open ports, no key pair needed.
+
+Parameters:
+
+  InstanceType:
+    Type: String
+    Default: t3.medium
+    AllowedValues: [t2.micro, t3.small, t3.medium, t3.large]
+
+Mappings:
+  RegionAMI:
+    us-east-1:
+      AMI: ami-0fc5d935ebf8bc3bc
+    us-east-2:
+      AMI: ami-0c55b159cbfafe1f0
+    us-west-1:
+      AMI: ami-09a7bbd08886aafdf
+    us-west-2:
+      AMI: ami-0efcece6bed30fd98
+    eu-west-1:
+      AMI: ami-0f3164307ee5d695a
+    eu-central-1:
+      AMI: ami-06dd92ecc74fdfb36
+    ap-south-1:
+      AMI: ami-0a23ccb2cdd9286bb
+    ap-southeast-1:
+      AMI: ami-0df7a207adb9748c7
+    ap-northeast-1:
+      AMI: ami-0599b6e53ca798bb2
+
+Resources:
+
+  # ── VPC ──────────────────────────────────────
+  MyVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: my-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref MyVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref MyVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: my-public-subnet
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref MyVPC
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref RouteTable
+
+  # ── Security Group — NO inbound rules ────────
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "No inbound. SSM handles access."
+      VpcId: !Ref MyVPC
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+
+  # ── IAM Role with SSM policy ─────────────────
+  EC2SSMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "ec2-ssm-role-${AWS::StackName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Name
+          Value: ec2-ssm-role
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref EC2SSMRole
+
+  # ── EC2 Instance ─────────────────────────────
+  MyEC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !FindInMap [RegionAMI, !Ref "AWS::Region", AMI]
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds:
+        - !Ref SecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: my-ec2-ssm
+
+Outputs:
+
+  InstanceId:
+    Description: "EC2 Instance ID — use this to start an SSM session"
+    Value: !Ref MyEC2Instance
+
+  SSMConnectCommand:
+    Description: "Connect via AWS CLI"
+    Value: !Sub "aws ssm start-session --target ${MyEC2Instance} --region ${AWS::Region}"
+
+  SSMConsoleURL:
+    Description: "Or connect directly from AWS Console"
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${MyEC2Instance}"
